@@ -44,6 +44,94 @@ function normalizeTime(val) {
   return '10:00';
 }
 
+function normalizeAttachmentsForMcp(raw) {
+  if (!raw) return [];
+  const list = Array.isArray(raw) ? raw : [raw];
+  return list
+    .filter(Boolean)
+    .map(a => ({
+      id: a.id || null,
+      name: a.name || 'arquivo',
+      type: a.type || 'document',
+      size: a.size || null,
+      position: a.position || 'before',
+      url: a.publicUrl || a.url || a.fileUrl || null,
+      thumbnailUrl: a.thumbnailUrl || null,
+      ...(a.dataUrl && !(a.publicUrl || a.url || a.fileUrl) ? { hasInlineBase64: true } : {})
+    }));
+}
+
+function formatDisparoForMcp(d) {
+  const custom = d.custom_fields && typeof d.custom_fields === 'object' ? d.custom_fields : {};
+  const meta = custom.__bflow_meta && typeof custom.__bflow_meta === 'object' ? custom.__bflow_meta : {};
+
+  const metaKeys = new Set([
+    '__bflow_meta', 'emailSubject', 'emailPreheader', 'emailSenderName', 'emailSenderAddress',
+    'emailCtaText', 'emailCtaUrl', 'emailFooterText', 'templateName', 'templateCategory',
+    'dispatchAudience', 'unnichatBaseTag', 'unnichatBaseCsv', 'buttons', 'buttonText', 'buttonResponses'
+  ]);
+  const cleanCustomFields = {};
+  for (const [k, v] of Object.entries(custom)) {
+    if (!metaKeys.has(k)) cleanCustomFields[k] = v;
+  }
+
+  const pick = (key, fallback = '') => (
+    meta[key] !== undefined ? meta[key] : (custom[key] !== undefined ? custom[key] : fallback)
+  );
+
+  const csvRaw = pick('unnichatBaseCsv', null);
+  const unnichatBaseCsv = csvRaw ? {
+    name: csvRaw.name || 'base.csv',
+    size: csvRaw.size || null,
+    url: csvRaw.publicUrl || csvRaw.url || csvRaw.fileUrl || null
+  } : null;
+
+  const buttons = pick('buttons', []);
+  const result = {
+    id: d.id,
+    title: d.title,
+    stage: d.stage,
+    channel: d.channel,
+    scheduledDate: d.scheduled_date,
+    scheduledTime: d.scheduled_time,
+    selectedLinkId: d.selected_link_id,
+    variables: d.variables || {},
+    copyText: d.copy_text || '',
+    notes: d.notes || '',
+    attachments: normalizeAttachmentsForMcp(d.attachment)
+  };
+
+  const templateName = pick('templateName', '');
+  const templateCategory = pick('templateCategory', '');
+  const dispatchAudience = pick('dispatchAudience', '');
+  const unnichatBaseTag = pick('unnichatBaseTag', '');
+  if (templateName) result.templateName = templateName;
+  if (templateCategory) result.templateCategory = templateCategory;
+  if (dispatchAudience) result.dispatchAudience = dispatchAudience;
+  if (unnichatBaseTag) result.unnichatBaseTag = unnichatBaseTag;
+  if (unnichatBaseCsv) result.unnichatBaseCsv = unnichatBaseCsv;
+  if (Array.isArray(buttons) && buttons.length > 0) result.buttons = buttons;
+
+  const emailFields = {
+    emailSubject: pick('emailSubject', ''),
+    emailPreheader: pick('emailPreheader', ''),
+    emailSenderName: pick('emailSenderName', ''),
+    emailSenderAddress: pick('emailSenderAddress', ''),
+    emailCtaText: pick('emailCtaText', ''),
+    emailCtaUrl: pick('emailCtaUrl', ''),
+    emailFooterText: pick('emailFooterText', '')
+  };
+  for (const [ek, ev] of Object.entries(emailFields)) {
+    if (ev) result[ek] = ev;
+  }
+
+  if (Object.keys(cleanCustomFields).length > 0) {
+    result.customFields = cleanCustomFields;
+  }
+
+  return result;
+}
+
 // ----------------------------------------------------
 // CRIAÇÃO DO SERVIDOR MCP COM AS FERRAMENTAS DO BRABOFLOW
 // ----------------------------------------------------
@@ -367,21 +455,13 @@ function createBraboMcpServer() {
           status: camp.status,
           badgeColor: camp.badge_color,
           startDate: camp.start_date,
-          endDate: camp.end_date
+          endDate: camp.end_date,
+          customColumns: camp.custom_columns || [],
+          customPlaceholders: camp.custom_placeholders || {}
         },
         links: links || [],
         totalDisparos: (disparos || []).length,
-        disparos: (disparos || []).map(d => ({
-          id: d.id,
-          title: d.title,
-          stage: d.stage,
-          channel: d.channel,
-          scheduledDate: d.scheduled_date,
-          scheduledTime: d.scheduled_time,
-          selectedLinkId: d.selected_link_id,
-          copyText: d.copy_text,
-          notes: d.notes
-        }))
+        disparos: (disparos || []).map(d => formatDisparoForMcp(d))
       };
 
       return {
@@ -741,7 +821,7 @@ function createBraboMcpServer() {
     async ({ query, channel, limit }) => {
       let req = supabase
         .from('bflow_disparos')
-        .select('id, campaign_id, title, stage, channel, scheduled_date, copy_text, notes')
+        .select('*')
         .ilike('copy_text', `%${query.trim()}%`)
         .limit(limit);
 
@@ -757,15 +837,14 @@ function createBraboMcpServer() {
       const { data: camps } = await supabase.from('bflow_campaigns').select('id, name');
       const campMap = new Map((camps || []).map(c => [c.id, c.name]));
 
-      const formatted = (results || []).map(r => ({
-        id: r.id,
-        campaignName: campMap.get(r.campaign_id) || r.campaign_id,
-        title: r.title,
-        channel: r.channel,
-        stage: r.stage,
-        scheduledDate: r.scheduled_date,
-        copyPreview: (r.copy_text || '').slice(0, 300) + '...'
-      }));
+      const formatted = (results || []).map(r => {
+        const full = formatDisparoForMcp(r);
+        return {
+          ...full,
+          campaignName: campMap.get(r.campaign_id) || r.campaign_id,
+          copyPreview: (r.copy_text || '').slice(0, 300) + ((r.copy_text || '').length > 300 ? '...' : '')
+        };
+      });
 
       return {
         content: [{
@@ -829,6 +908,78 @@ function createBraboMcpServer() {
       return {
         content: [{ type: 'text', text: `📊 DIAGNÓSTICO DA CAMPANHA:\n\n${JSON.stringify(report, null, 2)}` }]
       };
+    }
+  );
+
+  // 13. Tool: Obter Detalhes Completos de um Disparo (incluindo imagem do criativo para visualização)
+  server.tool(
+    'braboflow_get_disparo_details',
+    'Retorna todos os dados completos de um disparo específico (copy, variáveis, template, categoria, público, tag/CSV da base, botões, campos de e-mail, campos customizados e anexos) e envia as imagens dos criativos diretamente para visualização.',
+    {
+      disparoId: z.string().describe('ID do disparo (ex: "msg-12345")'),
+      includeImages: z.boolean().default(true).describe('Se true, baixa e anexa as imagens do criativo no retorno para visualização direta')
+    },
+    async ({ disparoId, includeImages }) => {
+      const { data: d, error } = await supabase
+        .from('bflow_disparos')
+        .select('*')
+        .eq('id', disparoId)
+        .single();
+
+      if (error || !d) {
+        return { content: [{ type: 'text', text: `Disparo "${disparoId}" não encontrado.` }], isError: true };
+      }
+
+      const [{ data: camp }, { data: links }] = await Promise.all([
+        supabase.from('bflow_campaigns').select('id, name, status, custom_columns, custom_placeholders').eq('id', d.campaign_id).single(),
+        supabase.from('bflow_campaign_links').select('*').eq('campaign_id', d.campaign_id)
+      ]);
+
+      const formatted = formatDisparoForMcp(d);
+      const payload = {
+        campaign: camp ? {
+          id: camp.id,
+          name: camp.name,
+          status: camp.status,
+          customColumns: camp.custom_columns || [],
+          customPlaceholders: camp.custom_placeholders || {}
+        } : { id: d.campaign_id },
+        campaignLinks: links || [],
+        disparo: formatted
+      };
+
+      const content = [{ type: 'text', text: JSON.stringify(payload, null, 2) }];
+
+      if (includeImages && d.attachment) {
+        const rawList = Array.isArray(d.attachment) ? d.attachment : [d.attachment];
+        for (const att of rawList) {
+          if (!att) continue;
+          const isImage = att.type === 'image' || /\.(png|jpe?g|webp|gif)$/i.test(att.name || '');
+          if (!isImage) continue;
+
+          try {
+            const imgUrl = att.publicUrl || att.url || att.fileUrl || '';
+            if (imgUrl && /^https?:\/\//i.test(imgUrl)) {
+              const resp = await fetch(imgUrl);
+              if (resp.ok) {
+                const arrayBuf = await resp.arrayBuffer();
+                const base64 = Buffer.from(arrayBuf).toString('base64');
+                const mimeType = resp.headers.get('content-type') || 'image/png';
+                content.push({ type: 'image', data: base64, mimeType: mimeType.split(';')[0] });
+              }
+            } else if (typeof att.dataUrl === 'string' && att.dataUrl.startsWith('data:image/')) {
+              const match = att.dataUrl.match(/^data:(image\/[^;]+);base64,(.+)$/);
+              if (match) {
+                content.push({ type: 'image', data: match[2], mimeType: match[1] });
+              }
+            }
+          } catch (imgErr) {
+            console.warn('Erro ao carregar imagem do disparo para MCP:', imgErr.message);
+          }
+        }
+      }
+
+      return { content };
     }
   );
 
