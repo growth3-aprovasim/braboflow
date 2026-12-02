@@ -987,6 +987,104 @@ export default function App() {
     }
   };
 
+  const handleCloneCampaign = async (sourceCamp, newName) => {
+    if (isReadOnly || !sourceCamp) return;
+    pushUndoSnapshot();
+
+    const ts = Date.now();
+    const newCampId = `camp-${ts}`;
+
+    // Remap links with fresh unique IDs
+    const linkIdMap = new Map();
+    const clonedLinks = (sourceCamp.predefinedLinks || []).map((l, idx) => {
+      const newLinkId = `lnk-${ts}-${idx + 1}`;
+      if (l.id) linkIdMap.set(l.id, newLinkId);
+      return { ...JSON.parse(JSON.stringify(l)), id: newLinkId };
+    });
+
+    // Remap custom columns with fresh unique IDs
+    const colIdMap = new Map();
+    const clonedCols = (sourceCamp.customColumns || []).map((c, idx) => {
+      const newColId = `col_${ts}_${idx + 1}`;
+      if (c.id) colIdMap.set(c.id, newColId);
+      return { ...JSON.parse(JSON.stringify(c)), id: newColId };
+    });
+
+    // Remap placeholders
+    const clonedPlaceholders = {};
+    if (sourceCamp.customPlaceholders && typeof sourceCamp.customPlaceholders === 'object') {
+      for (const [k, v] of Object.entries(sourceCamp.customPlaceholders)) {
+        if (v && typeof v === 'object') {
+          clonedPlaceholders[k] = {
+            ...JSON.parse(JSON.stringify(v)),
+            ...(v.linkId ? { linkId: linkIdMap.get(v.linkId) || v.linkId } : {})
+          };
+        } else {
+          clonedPlaceholders[k] = v;
+        }
+      }
+    }
+
+    // Clone all messages with stage forced to 'Em Rascunho'
+    const clonedMessages = (sourceCamp.messages || []).map((m, idx) => {
+      const cloned = JSON.parse(JSON.stringify(m));
+      const newVars = {};
+      if (cloned.variables && typeof cloned.variables === 'object') {
+        for (const [vk, vv] of Object.entries(cloned.variables)) {
+          if (vv && typeof vv === 'object') {
+            newVars[vk] = {
+              ...vv,
+              ...(vv.linkId ? { linkId: linkIdMap.get(vv.linkId) || vv.linkId } : {})
+            };
+          } else {
+            newVars[vk] = vv;
+          }
+        }
+      }
+
+      const newCustomFields = {};
+      if (cloned.customFields && typeof cloned.customFields === 'object') {
+        for (const [ck, cv] of Object.entries(cloned.customFields)) {
+          const mappedColId = colIdMap.get(ck) || ck;
+          newCustomFields[mappedColId] = cv;
+        }
+      }
+
+      return {
+        ...cloned,
+        id: `msg-${ts}-${idx + 1}`,
+        campaignId: newCampId,
+        stage: 'Em Rascunho',
+        selectedLinkId: cloned.selectedLinkId ? (linkIdMap.get(cloned.selectedLinkId) || cloned.selectedLinkId) : null,
+        variables: newVars,
+        customFields: newCustomFields
+      };
+    });
+
+    const clonedCamp = {
+      ...JSON.parse(JSON.stringify(sourceCamp)),
+      id: newCampId,
+      name: (newName || `${sourceCamp.name} (Cópia)`).trim(),
+      status: sourceCamp.status === 'Arquivada' || sourceCamp.status === 'Concluída' ? 'Ativa' : (sourceCamp.status || 'Ativa'),
+      predefinedLinks: clonedLinks,
+      customColumns: clonedCols,
+      customPlaceholders: clonedPlaceholders,
+      messages: clonedMessages
+    };
+
+    setCampaigns(prev => [clonedCamp, ...prev]);
+    setActiveCampaignId(newCampId);
+    setActiveTable('disparos');
+
+    try {
+      await dbCreateCampaign(clonedCamp);
+      setSupabaseStatus('connected');
+    } catch (err) {
+      console.error('Erro ao clonar campanha no Supabase:', err);
+      alert('Aviso: Campanha clonada localmente, mas houve um problema ao sincronizar com o Supabase: ' + (err.message || 'Erro de rede.'));
+    }
+  };
+
   const handleUpdateCampaign = (campaignId, updates) => {
     if (isReadOnly) return;
     pushUndoSnapshot(`camp-${campaignId}`);
@@ -1555,6 +1653,7 @@ export default function App() {
             campaigns={campaigns}
             onSelectCampaign={handleSelectCampaign}
             onAddNewCampaign={handleAddNewCampaign}
+            onCloneCampaign={handleCloneCampaign}
             onUpdateCampaign={handleUpdateCampaign}
             onDeleteCampaign={handleDeleteCampaign}
             onOpenTagsModal={handleOpenTagsModal}

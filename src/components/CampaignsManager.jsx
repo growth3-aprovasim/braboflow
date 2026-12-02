@@ -18,7 +18,8 @@ import {
   UploadCloud,
   Edit3,
   Pencil,
-  Check
+  Check,
+  Copy
 } from 'lucide-react';
 import { YouTubeIcon } from './ChannelPreview';
 import EditCampaignModal, { CAMPAIGN_COLORS } from './EditCampaignModal';
@@ -27,6 +28,7 @@ export default function CampaignsManager({
   campaigns,
   onSelectCampaign,
   onAddNewCampaign,
+  onCloneCampaign,
   onUpdateCampaign,
   onDeleteCampaign,
   onOpenTagsModal,
@@ -227,6 +229,23 @@ export default function CampaignsManager({
                         title="Configurar Tags [ ] desta Campanha"
                       >
                         <Sparkles size={15} />
+                      </button>
+                    )}
+
+                    {onCloneCampaign && (
+                      <button
+                        className="btn-ghost"
+                        style={{ padding: '0.3rem', color: 'var(--info-text)' }}
+                        onClick={() => {
+                          const suggestedName = `${campaign.name} (Cópia)`;
+                          const chosenName = window.prompt('Nome da nova campanha clonada:', suggestedName);
+                          if (chosenName && chosenName.trim()) {
+                            onCloneCampaign(campaign, chosenName.trim());
+                          }
+                        }}
+                        title="Clonar Campanha (todos os disparos irão como Rascunho)"
+                      >
+                        <Copy size={15} />
                       </button>
                     )}
 
